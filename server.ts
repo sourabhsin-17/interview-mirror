@@ -74,13 +74,22 @@ function recoverExactSubstring(answer: string, rawQuote: string): string | null 
 }
 
 function isTransientRateOrServerError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
+  const status = typeof err === 'object' && err !== null && 'status' in err
+    ? Number((err as { status?: unknown }).status)
+    : NaN;
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
   return (
     msg.includes('429') ||
-    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('resource_exhausted') ||
     msg.includes('503') ||
-    msg.includes('UNAVAILABLE') ||
-    msg.includes('overloaded')
+    msg.includes('unavailable') ||
+    msg.includes('overloaded') ||
+    msg.includes('fetch failed') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout')
   );
 }
 
@@ -98,9 +107,9 @@ async function generateWithRetryAndFallback(
 ) {
   const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; delayMs: number }> = [
     { model: PRIMARY_MODEL, thinkingLevel: ThinkingLevel.LOW, delayMs: 0 },
-    { model: PRIMARY_MODEL, thinkingLevel: ThinkingLevel.LOW, delayMs: 900 },
-    { model: FALLBACK_MODEL, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 600 },
-    { model: FALLBACK_MODEL, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 1400 },
+    { model: FALLBACK_MODEL, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 350 },
+    { model: FALLBACK_MODEL, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 1200 },
+    { model: PRIMARY_MODEL, thinkingLevel: ThinkingLevel.LOW, delayMs: 2000 },
   ];
 
   let lastError: unknown;
@@ -125,7 +134,6 @@ async function generateWithRetryAndFallback(
       if (!isTransientRateOrServerError(err)) {
         throw err;
       }
-      console.warn(`[InterviewMirror] Transient error on ${attempt.model}, retrying...`);
     }
   }
 
