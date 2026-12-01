@@ -10,7 +10,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const MODEL_NAME = 'gemini-4-hydrogen';
+const PRIMARY_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+
+const customRoleCache = new Map<string, unknown>();
 
 const CRITERION_ORDER = [
   'Relevance',
@@ -70,6 +73,65 @@ function recoverExactSubstring(answer: string, rawQuote: string): string | null 
   return null;
 }
 
+function isTransientRateOrServerError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('overloaded')
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function generateWithRetryAndFallback(
+  ai: GoogleGenAI,
+  params: {
+    contents: string;
+    systemInstruction?: string;
+    responseSchema: Record<string, unknown>;
+  }
+) {
+  const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; delayMs: number }> = [
+    { model: PRIMARY_MODEL, thinkingLevel: ThinkingLevel.LOW, delayMs: 0 },
+    { model: PRIMARY_MODEL, thinkingLevel: ThinkingLevel.LOW, delayMs: 900 },
+    { model: FALLBACK_MODEL, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 600 },
+    { model: FALLBACK_MODEL, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 1400 },
+  ];
+
+  let lastError: unknown;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await sleep(attempt.delayMs);
+    }
+    try {
+      return await ai.models.generateContent({
+        model: attempt.model,
+        contents: params.contents,
+        config: {
+          ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
+          seed: 42,
+          thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
+          responseMimeType: 'application/json',
+          responseSchema: params.responseSchema,
+        },
+      });
+    } catch (err) {
+      lastError = err;
+      if (!isTransientRateOrServerError(err)) {
+        throw err;
+      }
+      console.warn(`[InterviewMirror] Transient error on ${attempt.model}, retrying...`);
+    }
+  }
+
+  throw lastError;
+}
+
 function mapApiError(err: unknown): { status: number; message: string } {
   const msg = err instanceof Error ? err.message : String(err);
   console.error('[InterviewMirror API error]', msg);
@@ -82,7 +144,8 @@ function mapApiError(err: unknown): { status: number; message: string } {
   if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
     return {
       status: 429,
-      message: 'Rate limit reached while contacting the evaluator. Please wait a few seconds and retry.',
+      message:
+        'Rate limit or free-tier quota reached. Wait a few seconds and click Retry, or select a billing-enabled API key in Settings > Secrets.',
     };
   }
   if (msg.includes('403') || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
@@ -165,83 +228,77 @@ ${answer}
 """${revisionContext}`;
 
     const ai = getGenAIClient();
-    const response = await ai.models.generateContent({
-      model: MODEL_NAME,
+    const response = await generateWithRetryAndFallback(ai, {
       contents: prompt,
-      config: {
-        systemInstruction,
-        seed: 42,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            scores: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  criterion: {
-                    type: Type.STRING,
-                    description: 'Must be exactly one of: Relevance, Clarity & Structure, Reasoning, Use of Specific Examples',
-                  },
-                  score: {
-                    type: Type.INTEGER,
-                    description: 'Integer score from 1 to 5.',
-                  },
-                  justification: {
-                    type: Type.STRING,
-                    description: 'Exactly one concise sentence justifying the score based on the answer text.',
-                  },
+      systemInstruction,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          scores: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                criterion: {
+                  type: Type.STRING,
+                  description: 'Must be exactly one of: Relevance, Clarity & Structure, Reasoning, Use of Specific Examples',
                 },
-                required: ['criterion', 'score', 'justification'],
-              },
-            },
-            evidence: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  quote: {
-                    type: Type.STRING,
-                    description: 'Exact verbatim substring copied directly from the candidate answer.',
-                  },
-                  criterion: {
-                    type: Type.STRING,
-                    description: 'Must be one of: Relevance, Clarity & Structure, Reasoning, Use of Specific Examples',
-                  },
-                  issue: {
-                    type: Type.STRING,
-                    description: 'What is weak or notable about this specific phrase.',
-                  },
-                  suggestion: {
-                    type: Type.STRING,
-                    description: 'Concrete way to improve or strengthen this specific phrase.',
-                  },
+                score: {
+                  type: Type.INTEGER,
+                  description: 'Integer score from 1 to 5.',
                 },
-                required: ['quote', 'criterion', 'issue', 'suggestion'],
+                justification: {
+                  type: Type.STRING,
+                  description: 'Exactly one concise sentence justifying the score based on the answer text.',
+                },
               },
-            },
-            overall_summary: {
-              type: Type.STRING,
-              description: '2-3 objective sentences summarizing answer strengths and main gap.',
-            },
-            top_3_fixes: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'Exactly 3 concrete, actionable steps the candidate should take next.',
-            },
-            improved_example: {
-              type: Type.STRING,
-              description: 'A strong example answer showing how to apply the top 3 fixes.',
-            },
-            improvement_note: {
-              type: Type.STRING,
-              description: 'When comparing a revised answer to a previous attempt, 1-2 sentences describing what improved.',
+              required: ['criterion', 'score', 'justification'],
             },
           },
-          required: ['scores', 'evidence', 'overall_summary', 'top_3_fixes', 'improved_example'],
+          evidence: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                quote: {
+                  type: Type.STRING,
+                  description: 'Exact verbatim substring copied directly from the candidate answer.',
+                },
+                criterion: {
+                  type: Type.STRING,
+                  description: 'Must be one of: Relevance, Clarity & Structure, Reasoning, Use of Specific Examples',
+                },
+                issue: {
+                  type: Type.STRING,
+                  description: 'What is weak or notable about this specific phrase.',
+                },
+                suggestion: {
+                  type: Type.STRING,
+                  description: 'Concrete way to improve or strengthen this specific phrase.',
+                },
+              },
+              required: ['quote', 'criterion', 'issue', 'suggestion'],
+            },
+          },
+          overall_summary: {
+            type: Type.STRING,
+            description: '2-3 objective sentences summarizing answer strengths and main gap.',
+          },
+          top_3_fixes: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Exactly 3 concrete, actionable steps the candidate should take next.',
+          },
+          improved_example: {
+            type: Type.STRING,
+            description: 'A strong example answer showing how to apply the top 3 fixes.',
+          },
+          improvement_note: {
+            type: Type.STRING,
+            description: 'When comparing a revised answer to a previous attempt, 1-2 sentences describing what improved.',
+          },
         },
+        required: ['scores', 'evidence', 'overall_summary', 'top_3_fixes', 'improved_example'],
       },
     });
 
@@ -378,52 +435,53 @@ app.post('/api/custom-role', async (req: Request, res: Response) => {
       return;
     }
 
+    const cacheKey = customRole.toLowerCase();
+    const cached = customRoleCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
     const ai = getGenAIClient();
-    const response = await ai.models.generateContent({
-      model: MODEL_NAME,
+    const response = await generateWithRetryAndFallback(ai, {
       contents: `Create a tailored interview practice rubric and 5 mixed Behavioral and Technical practice questions for the target role: "${customRole}".
 Use ONLY these exact 4 criterion names in the rubric: "Relevance", "Clarity & Structure", "Reasoning", "Use of Specific Examples".
 For each criterion, provide a concise 1-line summary and crisp 1-line descriptions for level 1, level 3, and level 5 specific to "${customRole}".
 For the 5 questions (mix of Behavioral and Technical), include a short focusHint, a realistic weak sample answer (demoWeakAnswer, ~40-65 words with typical candidate flaws like vagueness or missing reasoning), and a strong sample answer (demoStrongAnswer, ~90-120 words with clear structure, reasoning, and concrete specifics).`,
-      config: {
-        seed: 42,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            subtitle: { type: Type.STRING },
-            rubric: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  key: { type: Type.STRING },
-                  summary: { type: Type.STRING },
-                  level1: { type: Type.STRING },
-                  level3: { type: Type.STRING },
-                  level5: { type: Type.STRING },
-                },
-                required: ['key', 'summary', 'level1', 'level3', 'level5'],
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          subtitle: { type: Type.STRING },
+          rubric: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                key: { type: Type.STRING },
+                summary: { type: Type.STRING },
+                level1: { type: Type.STRING },
+                level3: { type: Type.STRING },
+                level5: { type: Type.STRING },
               },
-            },
-            questions: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  category: { type: Type.STRING },
-                  prompt: { type: Type.STRING },
-                  focusHint: { type: Type.STRING },
-                  demoWeakAnswer: { type: Type.STRING },
-                  demoStrongAnswer: { type: Type.STRING },
-                },
-                required: ['category', 'prompt', 'focusHint', 'demoWeakAnswer', 'demoStrongAnswer'],
-              },
+              required: ['key', 'summary', 'level1', 'level3', 'level5'],
             },
           },
-          required: ['subtitle', 'rubric', 'questions'],
+          questions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                category: { type: Type.STRING },
+                prompt: { type: Type.STRING },
+                focusHint: { type: Type.STRING },
+                demoWeakAnswer: { type: Type.STRING },
+                demoStrongAnswer: { type: Type.STRING },
+              },
+              required: ['category', 'prompt', 'focusHint', 'demoWeakAnswer', 'demoStrongAnswer'],
+            },
+          },
         },
+        required: ['subtitle', 'rubric', 'questions'],
       },
     });
 
@@ -487,7 +545,7 @@ For the 5 questions (mix of Behavioral and Technical), include a short focusHint
       return;
     }
 
-    res.json({
+    const rolePayload = {
       id: `custom-${Date.now()}`,
       title: customRole,
       subtitle: typeof parsed.subtitle === 'string' ? parsed.subtitle.trim() : `Tailored rubric and practice questions for ${customRole}`,
@@ -497,7 +555,15 @@ For the 5 questions (mix of Behavioral and Technical), include a short focusHint
         label: k,
       })),
       questions,
-    });
+    };
+
+    if (customRoleCache.size >= 100) {
+      const oldestKey = customRoleCache.keys().next().value;
+      if (oldestKey) customRoleCache.delete(oldestKey);
+    }
+    customRoleCache.set(cacheKey, rolePayload);
+
+    res.json(rolePayload);
   } catch (err) {
     const mapped = mapApiError(err);
     res.status(mapped.status).json({ error: mapped.message });

@@ -109,9 +109,12 @@ export function RoleSelector({ onSelectRole }: RoleSelectorProps) {
         body: JSON.stringify({ customRole: trimmed }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok) {
-        throw new Error(data.error || 'Could not generate a rubric for this role.');
+        throw new Error(
+          (data && typeof data.error === 'string' && data.error) ||
+            'Could not generate a rubric for this role. Please retry.'
+        );
       }
       onSelectRole(data as RoleConfig);
     } catch (err) {
