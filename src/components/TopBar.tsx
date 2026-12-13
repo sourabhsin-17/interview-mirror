@@ -40,8 +40,24 @@ export function TopBar({
 }: TopBarProps) {
   const activeIndex = getActiveIndex(currentStep);
 
+  function canNavigateTo(target: AppStep): boolean {
+    if (target === 'role-select') return true;
+    if (target === 'rubric' || target === 'practice') return selectedRole !== null;
+    if (target === 'summary') return selectedRole !== null && hasAnsweredAny;
+    return false;
+  }
+
+  function getDisabledTitle(target: AppStep): string | undefined {
+    if (canNavigateTo(target)) return undefined;
+    if (!selectedRole) return 'Select a target role first';
+    if (target === 'summary' && !hasAnsweredAny) {
+      return 'Evaluate at least 1 answer to unlock the session summary';
+    }
+    return undefined;
+  }
+
   return (
-    <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0B0A16]/85 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0B0A16]/90 backdrop-blur-md">
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-4 py-3 sm:px-6">
         <button
           type="button"
@@ -58,17 +74,14 @@ export function TopBar({
           {STEPS.map((step, idx) => {
             const isActive = idx === activeIndex;
             const isCompleted = idx < activeIndex;
-            const canClick =
-              step.target === 'role-select' ||
-              (step.target === 'rubric' && selectedRole !== null) ||
-              (step.target === 'practice' && selectedRole !== null) ||
-              (step.target === 'summary' && hasAnsweredAny);
+            const canClick = canNavigateTo(step.target);
 
             return (
               <button
                 key={step.id}
                 type="button"
                 disabled={!canClick}
+                title={getDisabledTitle(step.target)}
                 onClick={() => canClick && onNavigateStep(step.target)}
                 className={`relative flex items-center gap-1.5 whitespace-nowrap shrink-0 pb-1 transition-colors border-b-2 ${
                   isActive
@@ -108,20 +121,41 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Compact mobile progress strip */}
-      <div className="flex md:hidden items-center justify-between border-t border-white/10 bg-[#080712] px-4 py-1.5 text-xs text-slate-300">
-        <span>
-          Step {activeIndex + 1} of 4 ·{' '}
-          <strong className="font-semibold text-[#67E8F9]">
-            {STEPS[activeIndex].label}
-          </strong>
-        </span>
+      {/* Compact interactive mobile step navigation */}
+      <nav
+        aria-label="Mobile session steps"
+        className="flex md:hidden items-center justify-between gap-1 border-t border-white/10 bg-[#080712] px-3 py-1.5 text-xs"
+      >
+        <div className="flex items-center gap-1 overflow-x-auto">
+          {STEPS.map((step, idx) => {
+            const isActive = idx === activeIndex;
+            const canClick = canNavigateTo(step.target);
+            return (
+              <button
+                key={step.id}
+                type="button"
+                disabled={!canClick}
+                onClick={() => canClick && onNavigateStep(step.target)}
+                className={`inline-flex items-center gap-1 rounded px-2 py-1 whitespace-nowrap shrink-0 transition-colors ${
+                  isActive
+                    ? 'bg-[#67E8F9]/15 font-bold text-[#67E8F9]'
+                    : canClick
+                      ? 'text-slate-300 hover:text-white'
+                      : 'text-slate-600 cursor-not-allowed'
+                }`}
+              >
+                <span className="font-mono-tabular text-[11px] opacity-75">{step.id}</span>
+                <span>{step.label}</span>
+              </button>
+            );
+          })}
+        </div>
         {selectedRole && (
-          <span className="truncate max-w-[160px] text-slate-400">
+          <span className="truncate max-w-[110px] text-[11px] text-slate-400 shrink-0 pl-2">
             {selectedRole.title}
           </span>
         )}
-      </div>
+      </nav>
     </header>
   );
 }

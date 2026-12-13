@@ -12,6 +12,7 @@ import { PracticeView } from './components/PracticeView';
 import { FeedbackView } from './components/FeedbackView';
 import { CompareView } from './components/CompareView';
 import { SessionSummaryView } from './components/SessionSummaryView';
+import { PRESET_ROLES } from './data/roles';
 
 function isValidEvaluation(data: unknown): data is EvaluationResult {
   if (!data || typeof data !== 'object') return false;
@@ -52,6 +53,19 @@ export default function App() {
     setIsRevising(false);
     setEvalError(null);
     setStep('rubric');
+    scrollToTop();
+  }
+
+  function handleQuickDemo() {
+    const demoRole = PRESET_ROLES[0];
+    const firstQ = demoRole.questions[0];
+    setSelectedRole(demoRole);
+    setQuestionIndex(0);
+    setAttempts({});
+    setDrafts({ [firstQ.id]: firstQ.demoWeakAnswer });
+    setIsRevising(false);
+    setEvalError(null);
+    setStep('practice');
     scrollToTop();
   }
 
@@ -254,17 +268,27 @@ export default function App() {
 
       <main className="flex-1">
         {step === 'role-select' && (
-          <RoleSelector onSelectRole={handleSelectRole} />
+          <RoleSelector
+            onSelectRole={handleSelectRole}
+            onQuickDemo={handleQuickDemo}
+          />
         )}
 
         {step === 'rubric' && selectedRole && (
           <RubricView
             role={selectedRole}
             onBack={() => setStep('role-select')}
-            onStartPractice={() => {
-              setQuestionIndex(0);
+            onStartPractice={(startIdx = 0) => {
+              const q = selectedRole.questions[startIdx];
+              const existing = q ? attempts[q.id] : undefined;
+              setQuestionIndex(startIdx);
               setIsRevising(false);
-              setStep('practice');
+              setEvalError(null);
+              if (existing) {
+                setStep(existing.revisedEvaluation ? 'compare' : 'feedback');
+              } else {
+                setStep('practice');
+              }
               scrollToTop();
             }}
           />

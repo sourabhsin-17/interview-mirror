@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   CRITERION_ORDER,
   CriterionKey,
@@ -7,7 +8,7 @@ import {
 } from '../types';
 import { CRITERION_STYLES } from '../constants/criteria';
 import { RadarChart } from './RadarChart';
-import { ArrowRight, RotateCcw, Target } from 'lucide-react';
+import { ArrowRight, Check, Copy, RotateCcw, Target } from 'lucide-react';
 
 interface SessionSummaryViewProps {
   role: RoleConfig;
@@ -35,6 +36,7 @@ export function SessionSummaryView({
   onPracticeRemaining,
   onStartNewSession,
 }: SessionSummaryViewProps) {
+  const [copiedReport, setCopiedReport] = useState(false);
   const answeredQuestions = role.questions
     .map((q, index) => ({
       question: q,
@@ -72,6 +74,47 @@ export function SessionSummaryView({
     criterionAverages.reduce((sum, c) => sum + c.score, 0) /
     Math.max(1, criterionAverages.length);
 
+  async function handleCopyReport() {
+    const lines = [
+      `# InterviewMirror Session Report — ${role.title}`,
+      `Questions Completed: ${answeredQuestions.length} / ${role.questions.length}`,
+      `Overall Average: ${overallAverage.toFixed(1)} / 5.0`,
+      '',
+      '## Criterion Averages',
+      ...criterionAverages.map((c) => `- ${c.criterion}: ${c.score.toFixed(1)} / 5`),
+      '',
+      `## Weakest Criterion: ${weakest.criterion} (${weakest.score.toFixed(1)} / 5)`,
+      `Next Drill: ${PRACTICE_DRILLS[weakest.criterion]}`,
+      '',
+      '## Question Breakdown',
+      ...answeredQuestions.map(({ question, index, attempt }) => {
+        const latest = attempt!.revisedEvaluation ?? attempt!.initialEvaluation;
+        const avg =
+          latest.scores.reduce((s, item) => s + item.score, 0) /
+          Math.max(1, latest.scores.length);
+        const breakdown = latest.scores
+          .map((s) => `${CRITERION_STYLES[s.criterion].shortLabel} ${s.score}/5`)
+          .join(' · ');
+        return [
+          `Q${index + 1} (${question.category}): ${question.prompt}`,
+          `Score: ${avg.toFixed(1)} / 5 (${breakdown})${attempt!.revisedEvaluation ? ' [Revised]' : ''}`,
+          `Summary: ${latest.overall_summary}`,
+          `Top Fixes: ${latest.top_3_fixes.join(' | ')}`,
+        ].join('\n');
+      }),
+      '',
+      'Note: AI feedback is practice guidance, not a hiring decision.',
+    ];
+
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedReport(true);
+      window.setTimeout(() => setCopiedReport(false), 2200);
+    } catch {
+      // Clipboard API unavailable
+    }
+  }
+
   return (
     <div className="mx-auto max-w-6xl px-4 py-7 sm:px-6">
       {/* Cosmos Session Summary Banner */}
@@ -94,6 +137,25 @@ export function SessionSummaryView({
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
+            {answeredQuestions.length > 0 && (
+              <button
+                type="button"
+                onClick={handleCopyReport}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs font-bold text-white hover:border-[#67E8F9] hover:bg-white/15 transition-colors whitespace-nowrap shrink-0"
+              >
+                {copiedReport ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[#3DDBA6]" aria-hidden="true" />
+                    <span className="text-[#3DDBA6]">Copied Report</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5 text-[#67E8F9]" aria-hidden="true" />
+                    <span>Copy Session Report</span>
+                  </>
+                )}
+              </button>
+            )}
             {unansweredIndex !== -1 && (
               <button
                 type="button"
@@ -255,6 +317,7 @@ export function SessionSummaryView({
                     <th className="py-2 pr-4">Question</th>
                     <th className="py-2 px-3">Type</th>
                     <th className="py-2 px-3">Status</th>
+                    <th className="hidden md:table-cell py-2 px-3">Criteria (R · C · R · E)</th>
                     <th className="py-2 px-3 text-right">Latest Avg</th>
                     <th className="py-2 pl-4 text-right">Action</th>
                   </tr>
@@ -269,6 +332,14 @@ export function SessionSummaryView({
                       ? latestEval.scores.reduce((s, item) => s + item.score, 0) /
                         latestEval.scores.length
                       : null;
+                    const initialAvg = attempt
+                      ? attempt.initialEvaluation.scores.reduce((s, item) => s + item.score, 0) /
+                        attempt.initialEvaluation.scores.length
+                      : null;
+                    const revisionDelta =
+                      attempt?.revisedEvaluation && qAvg !== null && initialAvg !== null
+                        ? Number((qAvg - initialAvg).toFixed(1))
+                        : null;
 
                     return (
                       <tr key={q.id} className="hover:bg-white/[0.03]">
@@ -290,8 +361,46 @@ export function SessionSummaryView({
                             <span className="text-slate-500">Not answered</span>
                           )}
                         </td>
+                        <td className="hidden md:table-cell py-3.5 px-3 whitespace-nowrap">
+                          {latestEval ? (
+                            <div className="flex items-center gap-2 font-mono-tabular text-xs">
+                              {CRITERION_ORDER.map((crit) => {
+                                const score =
+                                  latestEval.scores.find((s) => s.criterion === crit)?.score ?? 0;
+                                const style = CRITERION_STYLES[crit];
+                                return (
+                                  <span
+                                    key={crit}
+                                    title={`${crit}: ${score}/5`}
+                                    style={{ color: style.neonHex }}
+                                    className="font-bold"
+                                  >
+                                    {score}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <span className="font-mono-tabular text-xs text-slate-500">—</span>
+                          )}
+                        </td>
                         <td className="py-3.5 px-3 text-right font-mono-tabular font-bold text-white whitespace-nowrap">
-                          {qAvg !== null ? `${qAvg.toFixed(1)} / 5` : '—'}
+                          {qAvg !== null ? (
+                            <span>
+                              {qAvg.toFixed(1)} / 5
+                              {revisionDelta !== null && revisionDelta !== 0 && (
+                                <span
+                                  className={`ml-1.5 text-xs ${
+                                    revisionDelta > 0 ? 'text-[#3DDBA6]' : 'text-[#FF8F63]'
+                                  }`}
+                                >
+                                  ({revisionDelta > 0 ? `+${revisionDelta.toFixed(1)}` : revisionDelta.toFixed(1)})
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className="py-3.5 pl-4 text-right whitespace-nowrap">
                           {attempt ? (

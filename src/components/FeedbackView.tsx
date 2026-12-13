@@ -11,9 +11,11 @@ import { HighlightedAnswer } from './HighlightedAnswer';
 import { RadarChart } from './RadarChart';
 import {
   ArrowRight,
+  Check,
   CheckSquare,
   ChevronDown,
   ChevronUp,
+  Copy,
   Edit3,
   MessageSquareQuote,
   Square,
@@ -53,6 +55,7 @@ export function FeedbackView({
     evaluation.evidence[0]?.id ?? null
   );
   const [showImprovedExample, setShowImprovedExample] = useState(false);
+  const [copiedExample, setCopiedExample] = useState(false);
 
   const visibleEvidence = useMemo(() => {
     if (criterionFilter === 'ALL') return evaluation.evidence;
@@ -62,7 +65,18 @@ export function FeedbackView({
   useEffect(() => {
     setCriterionFilter('ALL');
     setShowImprovedExample(false);
+    setCopiedExample(false);
   }, [question.id, evaluation]);
+
+  async function handleCopyExample() {
+    try {
+      await navigator.clipboard.writeText(evaluation.improved_example);
+      setCopiedExample(true);
+      window.setTimeout(() => setCopiedExample(false), 2000);
+    } catch {
+      // Clipboard API unavailable
+    }
+  }
 
   useEffect(() => {
     setSelectedEvidenceId(visibleEvidence[0]?.id ?? null);
@@ -148,8 +162,23 @@ export function FeedbackView({
 
           {evaluation.scores.map((item) => {
             const style = CRITERION_STYLES[item.criterion];
+            const isFiltered = criterionFilter === item.criterion;
             return (
-              <div key={item.criterion} className="bg-[#121126] p-4">
+              <button
+                key={item.criterion}
+                type="button"
+                onClick={() =>
+                  setCriterionFilter((prev) =>
+                    prev === item.criterion ? 'ALL' : item.criterion
+                  )
+                }
+                title={`Filter evidence highlights by ${item.criterion}`}
+                className={`p-4 text-left transition-colors focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#67E8F9] ${
+                  isFiltered
+                    ? 'bg-[#1B1938] ring-1 ring-inset ring-[#67E8F9]/60'
+                    : 'bg-[#121126] hover:bg-[#181632]'
+                }`}
+              >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-300 truncate">
                     {item.criterion}
@@ -171,6 +200,9 @@ export function FeedbackView({
                     {item.score}
                     <span className="text-xs font-normal text-slate-400"> / 5</span>
                   </span>
+                  <span className="font-mono-tabular text-[10px] text-slate-400">
+                    {isFiltered ? 'FILTERED' : 'FILTER'}
+                  </span>
                 </div>
                 <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                   <div
@@ -181,7 +213,7 @@ export function FeedbackView({
                     }}
                   />
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>
@@ -349,6 +381,28 @@ export function FeedbackView({
 
             {showImprovedExample && (
               <div className="border-t border-white/10 p-6">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <span className="font-mono-tabular text-[11px] font-bold text-[#3DDBA6]">
+                    MODEL REVISION EXAMPLE
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyExample}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/5 px-3 py-1 font-mono-tabular text-[11px] font-bold text-slate-200 hover:border-[#67E8F9] hover:text-white transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {copiedExample ? (
+                      <>
+                        <Check className="h-3 w-3 text-[#3DDBA6]" aria-hidden="true" />
+                        <span className="text-[#3DDBA6]">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" aria-hidden="true" />
+                        <span>Copy Example</span>
+                      </>
+                    )}
+                  </button>
+                </div>
                 <p className="whitespace-pre-wrap text-[15px] leading-7 text-slate-200">
                   {evaluation.improved_example}
                 </p>

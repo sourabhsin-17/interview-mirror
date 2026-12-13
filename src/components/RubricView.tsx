@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { LayoutGroup, motion } from 'motion/react';
+import { LayoutGroup, motion, useReducedMotion } from 'motion/react';
 import { CriterionKey, RoleConfig } from '../types';
 import { CRITERION_STYLES } from '../constants/criteria';
 import {
@@ -14,10 +14,11 @@ import {
 interface RubricViewProps {
   role: RoleConfig;
   onBack: () => void;
-  onStartPractice: () => void;
+  onStartPractice: (questionIdx?: number) => void;
 }
 
 export function RubricView({ role, onBack, onStartPractice }: RubricViewProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [flippedCards, setFlippedCards] = useState<Record<string, boolean>>({});
   const [deckView, setDeckView] = useState<'folder' | 'spread'>('folder');
   const [activeStackIndex, setActiveStackIndex] = useState(0);
@@ -27,12 +28,16 @@ export function RubricView({ role, onBack, onStartPractice }: RubricViewProps) {
   useEffect(() => {
     setFlippedCards({});
     setActiveStackIndex(0);
+    if (prefersReducedMotion) {
+      setDeckView('spread');
+      return;
+    }
     setDeckView('folder');
     const timer = window.setTimeout(() => {
       setDeckView('spread');
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [role.id, replayCount]);
+  }, [role.id, replayCount, prefersReducedMotion]);
 
   function toggleFlip(key: CriterionKey) {
     setFlippedCards((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -76,7 +81,7 @@ export function RubricView({ role, onBack, onStartPractice }: RubricViewProps) {
           </button>
           <button
             type="button"
-            onClick={onStartPractice}
+            onClick={() => onStartPractice(0)}
             className="inline-flex items-center gap-2 rounded-full bg-[#DDEB6B] px-5 py-2.5 text-sm font-extrabold text-[#14163F] transition-transform hover:scale-[1.02] whitespace-nowrap shrink-0"
           >
             Start Practice (5 Qs)
@@ -290,19 +295,20 @@ export function RubricView({ role, onBack, onStartPractice }: RubricViewProps) {
               </div>
 
               {/* Stacked Folder Pocket Container */}
-              <div className="relative rounded-2xl border-[3px] border-[#14163F] bg-[#14163F] p-5 sm:p-7 shadow-[0_16px_34px_-10px_rgba(10,20,60,0.75)]">
-                <div className="relative mx-auto h-[300px] max-w-md">
-                  {role.rubric.map((criterion, idx) => {
-                    const style = CRITERION_STYLES[criterion.key];
-                    const relativePos =
-                      (idx - activeStackIndex + role.rubric.length) % role.rubric.length;
-                    const isFront = relativePos === 0;
-                    const isFlipped = Boolean(flippedCards[criterion.key]);
+              <div className="relative rounded-2xl border-[3px] border-[#14163F] bg-[#14163F] p-4 sm:p-7 shadow-[0_16px_34px_-10px_rgba(10,20,60,0.75)]">
+                <div className="pr-6 pb-5 sm:pr-10 sm:pb-6">
+                  <div className="relative mx-auto min-h-[340px] sm:min-h-[310px] max-w-md">
+                    {role.rubric.map((criterion, idx) => {
+                      const style = CRITERION_STYLES[criterion.key];
+                      const relativePos =
+                        (idx - activeStackIndex + role.rubric.length) % role.rubric.length;
+                      const isFront = relativePos === 0;
+                      const isFlipped = Boolean(flippedCards[criterion.key]);
 
-                    const offsetX = relativePos * 14;
-                    const offsetY = relativePos * 8;
-                    const rotateDeg = relativePos === 0 ? 0 : relativePos % 2 === 1 ? 2.5 : -2;
-                    const scaleVal = 1 - relativePos * 0.035;
+                      const offsetX = relativePos * 8;
+                      const offsetY = relativePos * 7;
+                      const rotateDeg = relativePos === 0 ? 0 : relativePos % 2 === 1 ? 2 : -1.5;
+                      const scaleVal = 1 - relativePos * 0.03;
 
                     return (
                       <motion.div
@@ -428,10 +434,11 @@ export function RubricView({ role, onBack, onStartPractice }: RubricViewProps) {
                       </motion.div>
                     );
                   })}
+                  </div>
                 </div>
 
                 {/* Stack Controls */}
-                <div className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-4 text-white">
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-4 text-white">
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -543,7 +550,7 @@ export function RubricView({ role, onBack, onStartPractice }: RubricViewProps) {
           </div>
           <button
             type="button"
-            onClick={onStartPractice}
+            onClick={() => onStartPractice(0)}
             className="inline-flex items-center gap-2 self-start rounded-full bg-[#3DDBA6] px-5 py-2 text-xs font-extrabold text-[#0B0A16] hover:bg-[#67E8F9] transition-colors whitespace-nowrap shrink-0 sm:self-auto"
           >
             Begin Question 1
@@ -555,9 +562,11 @@ export function RubricView({ role, onBack, onStartPractice }: RubricViewProps) {
           {role.questions.map((q, idx) => {
             const isTech = q.category === 'Technical';
             return (
-              <div
+              <button
                 key={q.id}
-                className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#0B0A16]/80 p-4"
+                type="button"
+                onClick={() => onStartPractice(idx)}
+                className="group flex flex-col justify-between rounded-xl border border-white/10 bg-[#0B0A16]/80 p-4 text-left transition-all hover:-translate-y-0.5 hover:border-[#67E8F9]/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#67E8F9]"
               >
                 <div>
                   <div className="flex items-center justify-between font-mono-tabular text-xs">
@@ -570,7 +579,11 @@ export function RubricView({ role, onBack, onStartPractice }: RubricViewProps) {
                     {q.prompt}
                   </p>
                 </div>
-              </div>
+                <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-2.5 font-mono-tabular text-[11px] font-bold text-[#67E8F9] opacity-80 group-hover:opacity-100">
+                  <span>Start Q{idx + 1}</span>
+                  <ArrowRight className="h-3 w-3 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+                </div>
+              </button>
             );
           })}
         </div>

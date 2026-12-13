@@ -11,6 +11,8 @@ import {
   AlertCircle,
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronUp,
   Eraser,
   ListPlus,
   RotateCcw,
@@ -52,10 +54,12 @@ export function PracticeView({
   const [focusedCriterion, setFocusedCriterion] = useState<CriterionKey>('Relevance');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [clearedBackup, setClearedBackup] = useState<string | null>(null);
+  const [showPriorQuotes, setShowPriorQuotes] = useState(false);
 
   useEffect(() => {
     setClearedBackup(null);
     setValidationError(null);
+    setShowPriorQuotes(false);
   }, [question.id, isRevising]);
 
   const trimmed = draftAnswer.trim();
@@ -78,8 +82,13 @@ export function PracticeView({
 
   function handleLoadDemo() {
     setValidationError(null);
-    setClearedBackup(null);
-    onChangeDraft(isRevising ? question.demoStrongAnswer : question.demoWeakAnswer);
+    const demoText = isRevising ? question.demoStrongAnswer : question.demoWeakAnswer;
+    if (draftAnswer.trim() && draftAnswer.trim() !== demoText.trim()) {
+      setClearedBackup(draftAnswer);
+    } else {
+      setClearedBackup(null);
+    }
+    onChangeDraft(demoText);
   }
 
   function handleInsertScaffold(type: 'star' | 'tradeoff' | 'metric') {
@@ -278,7 +287,7 @@ export function PracticeView({
                   className="inline-flex items-center gap-1 rounded-md border border-amber-700/40 bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-950 hover:bg-amber-200 whitespace-nowrap shrink-0"
                 >
                   <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                  Undo Clear
+                  Undo Replace
                 </button>
               ) : (
                 draftAnswer.trim().length > 0 && (
@@ -316,6 +325,12 @@ export function PracticeView({
                 onChangeDraft(e.target.value);
                 setClearedBackup(null);
                 if (validationError) setValidationError(null);
+              }}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  handleFormSubmit();
+                }
               }}
               placeholder="Write your answer here—or click '+ STAR' / '+ Trade-off' above to insert a structure scaffold..."
               className="w-full resize-y rounded-xl border-2 border-[#14163F]/15 bg-white p-4 text-[15px] leading-7 text-[#14163F] placeholder:text-slate-400 focus:border-[#14163F] focus:outline-none"
@@ -385,7 +400,7 @@ export function PracticeView({
                   </button>
                 )}
                 <span className="text-xs text-slate-600">
-                  Evaluated strictly against the 4 visible criteria.
+                  Evaluated strictly against the 4 criteria · Ctrl/Cmd + Enter submits.
                 </span>
               </div>
 
@@ -405,9 +420,41 @@ export function PracticeView({
         <aside className="space-y-5 lg:col-span-5">
           {isRevising && priorAttempt && (
             <section className="rounded-2xl border border-[#3DDBA6]/50 bg-[#14112C]/90 p-5 backdrop-blur-md shadow-[0_0_24px_-10px_rgba(61,219,166,0.35)]">
-              <h2 className="font-display text-sm font-extrabold text-[#3DDBA6]">
-                Fixes to Apply in This Revision
-              </h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-sm font-extrabold text-[#3DDBA6]">
+                  Fixes to Apply in This Revision
+                </h2>
+                <span className="font-mono-tabular text-[11px] font-bold text-slate-300">
+                  Prior Avg{' '}
+                  {(
+                    priorAttempt.initialEvaluation.scores.reduce((s, c) => s + c.score, 0) / 4
+                  ).toFixed(1)}
+                  /5
+                </span>
+              </div>
+
+              <div className="mt-3 grid grid-cols-2 gap-2 border-y border-white/10 py-2.5">
+                {priorAttempt.initialEvaluation.scores.map((s) => {
+                  const st = CRITERION_STYLES[s.criterion];
+                  return (
+                    <button
+                      key={s.criterion}
+                      type="button"
+                      onClick={() => setFocusedCriterion(s.criterion)}
+                      className="flex items-center justify-between rounded-lg bg-[#0B0A16]/70 px-2.5 py-1.5 text-left text-xs hover:bg-white/10 transition-colors"
+                    >
+                      <span className="truncate text-slate-300 pr-2">{st.shortLabel}</span>
+                      <span
+                        className="font-mono-tabular font-bold shrink-0"
+                        style={{ color: st.neonHex }}
+                      >
+                        {s.score}/5
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
               <ul className="mt-3 space-y-2 text-xs leading-relaxed text-slate-200">
                 {priorAttempt.initialEvaluation.top_3_fixes.map((fix, i) => (
                   <li key={i} className="flex items-start gap-2">
@@ -418,6 +465,51 @@ export function PracticeView({
                   </li>
                 ))}
               </ul>
+
+              {priorAttempt.initialEvaluation.evidence.length > 0 && (
+                <div className="mt-4 border-t border-white/10 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowPriorQuotes((prev) => !prev)}
+                    className="flex w-full items-center justify-between text-xs font-bold text-[#67E8F9] hover:text-white"
+                  >
+                    <span>
+                      Flagged Quotes from Prior Draft (
+                      {priorAttempt.initialEvaluation.evidence.length})
+                    </span>
+                    {showPriorQuotes ? (
+                      <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+
+                  {showPriorQuotes && (
+                    <div className="mt-2.5 space-y-2">
+                      {priorAttempt.initialEvaluation.evidence.map((ev) => {
+                        const st = CRITERION_STYLES[ev.criterion];
+                        return (
+                          <div
+                            key={ev.id}
+                            className="rounded-lg border border-white/10 bg-[#0B0A16]/80 p-2.5 text-xs"
+                          >
+                            <div
+                              className="font-mono-tabular text-[11px] font-bold"
+                              style={{ color: st.neonHex }}
+                            >
+                              {ev.criterion}
+                            </div>
+                            <p className="mt-1 italic text-slate-300">
+                              &ldquo;{ev.quote}&rdquo;
+                            </p>
+                            <p className="mt-1 text-slate-200">{ev.suggestion}</p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
           )}
 

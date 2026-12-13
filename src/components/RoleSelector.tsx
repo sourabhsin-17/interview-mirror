@@ -14,6 +14,7 @@ import {
 
 interface RoleSelectorProps {
   onSelectRole: (role: RoleConfig) => void;
+  onQuickDemo?: () => void;
 }
 
 const ROLE_VISUALS: Record<
@@ -84,7 +85,7 @@ const PREVIEW_SAMPLES: Record<
 
 const QUICK_CUSTOM_ROLES = ['UX Designer', 'Machine Learning Engineer', 'Cloud Solutions Architect'];
 
-export function RoleSelector({ onSelectRole }: RoleSelectorProps) {
+export function RoleSelector({ onSelectRole, onQuickDemo }: RoleSelectorProps) {
   const [customRole, setCustomRole] = useState('');
   const [isLoadingCustom, setIsLoadingCustom] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -158,6 +159,25 @@ export function RoleSelector({ onSelectRole }: RoleSelectorProps) {
             Inspect a visible 4-criterion scoring rubric before you answer, get exact quote
             highlights mapped to your own words, and measure your score jump after revising.
           </p>
+
+          <div className="mt-6 flex flex-wrap items-center gap-3">
+            <a
+              href="#role-grid"
+              className="inline-flex items-center gap-2 rounded-full bg-[#DDEB6B] px-5 py-2.5 text-sm font-extrabold text-[#14163F] transition-transform hover:scale-[1.02] whitespace-nowrap shrink-0"
+            >
+              <span>Choose a Role</span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </a>
+            {onQuickDemo && (
+              <button
+                type="button"
+                onClick={onQuickDemo}
+                className="inline-flex items-center gap-2 rounded-full border border-[#67E8F9]/50 bg-[#121126] px-5 py-2.5 text-sm font-bold text-[#67E8F9] hover:border-[#67E8F9] hover:bg-[#67E8F9]/10 transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>Start 2-Min Demo (SWE Intern)</span>
+              </button>
+            )}
+          </div>
 
           {/* 4 Glowing Criterion Pillars (inspired by B/Stack 4-col glowing stats) */}
           <div className="mt-8 grid grid-cols-2 gap-4 sm:grid-cols-4 border-t border-white/10 pt-6">
