@@ -8,7 +8,7 @@ import {
 } from '../types';
 import { CRITERION_STYLES } from '../constants/criteria';
 import { RadarChart } from './RadarChart';
-import { ArrowRight, Check, Copy, RotateCcw, Target } from 'lucide-react';
+import { ArrowRight, Check, Copy, Download, RotateCcw, Target } from 'lucide-react';
 
 interface SessionSummaryViewProps {
   role: RoleConfig;
@@ -74,7 +74,7 @@ export function SessionSummaryView({
     criterionAverages.reduce((sum, c) => sum + c.score, 0) /
     Math.max(1, criterionAverages.length);
 
-  async function handleCopyReport() {
+  function buildReportMarkdown(): string {
     const lines = [
       `# InterviewMirror Session Report — ${role.title}`,
       `Questions Completed: ${answeredQuestions.length} / ${role.questions.length}`,
@@ -105,14 +105,31 @@ export function SessionSummaryView({
       '',
       'Note: AI feedback is practice guidance, not a hiring decision.',
     ];
+    return lines.join('\n');
+  }
 
+  async function handleCopyReport() {
     try {
-      await navigator.clipboard.writeText(lines.join('\n'));
+      await navigator.clipboard.writeText(buildReportMarkdown());
       setCopiedReport(true);
       window.setTimeout(() => setCopiedReport(false), 2200);
     } catch {
       // Clipboard API unavailable
     }
+  }
+
+  function handleDownloadReport() {
+    const content = buildReportMarkdown();
+    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const slug = role.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'session';
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `interview-mirror-${slug}-report.md`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   }
 
   return (
@@ -138,23 +155,33 @@ export function SessionSummaryView({
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
             {answeredQuestions.length > 0 && (
-              <button
-                type="button"
-                onClick={handleCopyReport}
-                className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs font-bold text-white hover:border-[#67E8F9] hover:bg-white/15 transition-colors whitespace-nowrap shrink-0"
-              >
-                {copiedReport ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-[#3DDBA6]" aria-hidden="true" />
-                    <span className="text-[#3DDBA6]">Copied Report</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5 text-[#67E8F9]" aria-hidden="true" />
-                    <span>Copy Session Report</span>
-                  </>
-                )}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleCopyReport}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs font-bold text-white hover:border-[#67E8F9] hover:bg-white/15 transition-colors whitespace-nowrap shrink-0"
+                >
+                  {copiedReport ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-[#3DDBA6]" aria-hidden="true" />
+                      <span className="text-[#3DDBA6]">Copied Report</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5 text-[#67E8F9]" aria-hidden="true" />
+                      <span>Copy Report</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadReport}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs font-bold text-white hover:border-[#67E8F9] hover:bg-white/15 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#67E8F9]" aria-hidden="true" />
+                  <span>Download .md</span>
+                </button>
+              </>
             )}
             {unansweredIndex !== -1 && (
               <button
