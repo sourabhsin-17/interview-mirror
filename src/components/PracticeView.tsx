@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CRITERION_ORDER,
   CriterionKey,
@@ -13,12 +13,45 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Clock,
   Eraser,
   ListPlus,
+  Mic,
+  MicOff,
+  Pause,
+  Play,
   RotateCcw,
   Send,
   Sparkles,
 } from 'lucide-react';
+
+interface SpeechRecognitionInstance {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionConstructor;
+    webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
+function formatSeconds(totalSec: number): string {
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 interface PracticeViewProps {
   role: RoleConfig;
@@ -55,12 +88,43 @@ export function PracticeView({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [clearedBackup, setClearedBackup] = useState<string | null>(null);
   const [showPriorQuotes, setShowPriorQuotes] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [isTimerRunning, setIsTimerRunning] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const draftRef = useRef(draftAnswer);
+  draftRef.current = draftAnswer;
+  const speechSupported = getSpeechRecognitionCtor() !== null;
 
   useEffect(() => {
     setClearedBackup(null);
     setValidationError(null);
     setShowPriorQuotes(false);
+    setElapsedSec(0);
+    setIsTimerRunning(false);
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+      setIsListening(false);
+    }
   }, [question.id, isRevising]);
+
+  useEffect(() => {
+    if (!isTimerRunning) return;
+    const id = window.setInterval(() => {
+      setElapsedSec((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isTimerRunning]);
+
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+        recognitionRef.current = null;
+      }
+    };
+  }, []);
 
   const trimmed = draftAnswer.trim();
   const wordCount = trimmed ? trimmed.split(/\s+/).length : 0;
@@ -120,12 +184,72 @@ export function PracticeView({
     }
   }
 
+  function handleToggleDictation() {
+    if (isListening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+      setIsListening(false);
+      return;
+    }
+
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) return;
+
+    try {
+      const recognition = new Ctor();
+      recognition.continuous = true;
+      recognition.interimResults = false;
+      recognition.lang = 'en-US';
+      recognition.onresult = (event) => {
+        let transcript = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const result = event.results[i];
+          if (result.isFinal && result[0]?.transcript) {
+            transcript += result[0].transcript;
+          }
+        }
+        const cleaned = transcript.trim();
+        if (cleaned) {
+          const current = draftRef.current;
+          const separator = current.trim() ? (current.endsWith(' ') || current.endsWith('\n') ? '' : ' ') : '';
+          onChangeDraft(`${current}${separator}${cleaned}`);
+          setValidationError(null);
+        }
+      };
+      recognition.onerror = () => {
+        setIsListening(false);
+        recognitionRef.current = null;
+      };
+      recognition.onend = () => {
+        setIsListening(false);
+        recognitionRef.current = null;
+      };
+      recognitionRef.current = recognition;
+      recognition.start();
+      setIsListening(true);
+    } catch {
+      setIsListening(false);
+    }
+  }
+
   function handleFormSubmit() {
     if (!trimmed) {
       setValidationError('Please type an answer—or click "Load demo"—before submitting.');
       return;
     }
+    if (wordCount < 5) {
+      setValidationError(
+        `Your answer is too brief (${wordCount} word${wordCount === 1 ? '' : 's'}). Add at least one complete sentence—or click "Load demo"—so the 4-criterion rubric can evaluate it.`
+      );
+      return;
+    }
     setValidationError(null);
+    setIsTimerRunning(false);
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+      setIsListening(false);
+    }
     onSubmit();
   }
 
@@ -279,7 +403,71 @@ export function PracticeView({
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {speechSupported && (
+                <button
+                  type="button"
+                  onClick={handleToggleDictation}
+                  title={isListening ? 'Stop voice dictation' : 'Dictate your answer using microphone'}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                    isListening
+                      ? 'border-rose-600 bg-rose-100 text-rose-800 animate-pulse'
+                      : 'border-[#14163F]/20 bg-white text-[#14163F] hover:border-[#14163F]'
+                  }`}
+                >
+                  {isListening ? (
+                    <>
+                      <MicOff className="h-3 w-3" aria-hidden="true" />
+                      <span>Listening…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="h-3 w-3 text-[#1D9E75]" aria-hidden="true" />
+                      <span>Dictate</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              <div
+                className="inline-flex items-center gap-1 rounded-md border border-[#14163F]/20 bg-white px-2 py-1 font-mono-tabular text-[11px] font-bold text-[#14163F]"
+                title="90-second target interview pace timer"
+              >
+                <Clock
+                  className={`h-3 w-3 ${elapsedSec > 90 ? 'text-amber-600' : 'text-[#1D9E75]'}`}
+                  aria-hidden="true"
+                />
+                <span className={elapsedSec > 90 ? 'text-amber-700' : ''}>
+                  {formatSeconds(elapsedSec)}
+                </span>
+                <span className="text-slate-400">/01:30</span>
+                <button
+                  type="button"
+                  onClick={() => setIsTimerRunning((r) => !r)}
+                  aria-label={isTimerRunning ? 'Pause pace timer' : 'Start pace timer'}
+                  className="ml-0.5 rounded p-0.5 hover:bg-slate-100"
+                >
+                  {isTimerRunning ? (
+                    <Pause className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <Play className="h-3 w-3" aria-hidden="true" />
+                  )}
+                </button>
+                {elapsedSec > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsTimerRunning(false);
+                      setElapsedSec(0);
+                    }}
+                    aria-label="Reset pace timer"
+                    className="rounded p-0.5 text-slate-500 hover:bg-slate-100 hover:text-[#14163F]"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+
               {clearedBackup !== null ? (
                 <button
                   type="button"
