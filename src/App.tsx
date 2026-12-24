@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AppStep,
   EvaluationResult,
@@ -27,15 +27,71 @@ function isValidEvaluation(data: unknown): data is EvaluationResult {
   );
 }
 
+const SESSION_STORAGE_KEY = 'interviewmirror:session:v1';
+
+interface PersistedSession {
+  selectedRole: RoleConfig | null;
+  step: AppStep;
+  questionIndex: number;
+  attempts: Record<string, QuestionAttempt>;
+  drafts: Record<string, string>;
+  isRevising: boolean;
+}
+
+function loadPersistedSession(): PersistedSession | null {
+  try {
+    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedSession>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const role = parsed.selectedRole ?? null;
+    const validStep: AppStep =
+      parsed.step && ['role-select', 'rubric', 'practice', 'feedback', 'compare', 'summary'].includes(parsed.step)
+        ? parsed.step
+        : 'role-select';
+    return {
+      selectedRole: role,
+      step: role ? validStep : 'role-select',
+      questionIndex: typeof parsed.questionIndex === 'number' && parsed.questionIndex >= 0 ? parsed.questionIndex : 0,
+      attempts: parsed.attempts && typeof parsed.attempts === 'object' ? parsed.attempts : {},
+      drafts: parsed.drafts && typeof parsed.drafts === 'object' ? parsed.drafts : {},
+      isRevising: Boolean(parsed.isRevising),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
-  const [selectedRole, setSelectedRole] = useState<RoleConfig | null>(null);
-  const [step, setStep] = useState<AppStep>('role-select');
-  const [questionIndex, setQuestionIndex] = useState(0);
-  const [attempts, setAttempts] = useState<Record<string, QuestionAttempt>>({});
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [isRevising, setIsRevising] = useState(false);
+  const [initialSession] = useState<PersistedSession | null>(() => loadPersistedSession());
+  const [selectedRole, setSelectedRole] = useState<RoleConfig | null>(initialSession?.selectedRole ?? null);
+  const [step, setStep] = useState<AppStep>(initialSession?.step ?? 'role-select');
+  const [questionIndex, setQuestionIndex] = useState(initialSession?.questionIndex ?? 0);
+  const [attempts, setAttempts] = useState<Record<string, QuestionAttempt>>(initialSession?.attempts ?? {});
+  const [drafts, setDrafts] = useState<Record<string, string>>(initialSession?.drafts ?? {});
+  const [isRevising, setIsRevising] = useState(initialSession?.isRevising ?? false);
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [evalError, setEvalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      if (!selectedRole) {
+        window.localStorage.removeItem(SESSION_STORAGE_KEY);
+        return;
+      }
+      const payload: PersistedSession = {
+        selectedRole,
+        step,
+        questionIndex,
+        attempts,
+        drafts,
+        isRevising,
+      };
+      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota or private-mode errors
+    }
+  }, [selectedRole, step, questionIndex, attempts, drafts, isRevising]);
 
   const currentQuestion = selectedRole?.questions[questionIndex] ?? null;
   const currentAttempt = currentQuestion ? attempts[currentQuestion.id] : undefined;
