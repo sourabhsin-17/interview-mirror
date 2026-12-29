@@ -12,7 +12,9 @@ import { PracticeView } from './components/PracticeView';
 import { FeedbackView } from './components/FeedbackView';
 import { CompareView } from './components/CompareView';
 import { SessionSummaryView } from './components/SessionSummaryView';
+import { ApiKeyModal } from './components/ApiKeyModal';
 import { PRESET_ROLES } from './data/roles';
+import { getApiHeaders, getStoredGeminiKey } from './utils/apiKey';
 
 function isValidEvaluation(data: unknown): data is EvaluationResult {
   if (!data || typeof data !== 'object') return false;
@@ -44,15 +46,26 @@ function loadPersistedSession(): PersistedSession | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PersistedSession>;
     if (!parsed || typeof parsed !== 'object') return null;
-    const role = parsed.selectedRole ?? null;
+    const rawRole = parsed.selectedRole ?? null;
+    const role =
+      rawRole &&
+      typeof rawRole === 'object' &&
+      Array.isArray(rawRole.questions) &&
+      rawRole.questions.length > 0 &&
+      Array.isArray(rawRole.rubric) &&
+      rawRole.rubric.length === 4
+        ? rawRole
+        : null;
     const validStep: AppStep =
       parsed.step && ['role-select', 'rubric', 'practice', 'feedback', 'compare', 'summary'].includes(parsed.step)
         ? parsed.step
         : 'role-select';
+    const rawIdx = typeof parsed.questionIndex === 'number' && Number.isFinite(parsed.questionIndex) ? Math.floor(parsed.questionIndex) : 0;
+    const clampedIdx = role ? Math.min(Math.max(0, rawIdx), role.questions.length - 1) : 0;
     return {
       selectedRole: role,
       step: role ? validStep : 'role-select',
-      questionIndex: typeof parsed.questionIndex === 'number' && parsed.questionIndex >= 0 ? parsed.questionIndex : 0,
+      questionIndex: clampedIdx,
       attempts: parsed.attempts && typeof parsed.attempts === 'object' ? parsed.attempts : {},
       drafts: parsed.drafts && typeof parsed.drafts === 'object' ? parsed.drafts : {},
       isRevising: Boolean(parsed.isRevising),
@@ -72,6 +85,8 @@ export default function App() {
   const [isRevising, setIsRevising] = useState(initialSession?.isRevising ?? false);
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [evalError, setEvalError] = useState<string | null>(null);
+  const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
+  const [hasCustomApiKey, setHasCustomApiKey] = useState(() => Boolean(getStoredGeminiKey()));
 
   useEffect(() => {
     try {
@@ -98,6 +113,9 @@ export default function App() {
   const hasAnsweredAny = Object.keys(attempts).length > 0;
 
   function scrollToTop() {
+    if (window.location.hash) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -218,7 +236,7 @@ export default function App() {
 
       const res = await fetch('/api/evaluate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getApiHeaders(),
         body: JSON.stringify(payload),
       });
 
@@ -318,8 +336,10 @@ export default function App() {
         currentStep={step}
         selectedRole={selectedRole}
         hasAnsweredAny={hasAnsweredAny}
+        hasCustomApiKey={hasCustomApiKey}
         onNavigateStep={handleNavigateStep}
         onResetSession={handleResetSession}
+        onOpenApiKeyModal={() => setIsApiKeyModalOpen(true)}
       />
 
       <main className="flex-1">
@@ -327,6 +347,7 @@ export default function App() {
           <RoleSelector
             onSelectRole={handleSelectRole}
             onQuickDemo={handleQuickDemo}
+            onOpenApiKeyModal={() => setIsApiKeyModalOpen(true)}
           />
         )}
 
@@ -365,6 +386,7 @@ export default function App() {
             }
             onSubmit={handleSubmitAnswer}
             onRetry={handleSubmitAnswer}
+            onOpenApiKeyModal={() => setIsApiKeyModalOpen(true)}
             onSelectQuestion={handleSelectQuestion}
             onCancelRevision={
               isRevising && currentAttempt
@@ -407,6 +429,7 @@ export default function App() {
                 setStep('summary');
                 scrollToTop();
               }}
+              onOpenApiKeyModal={() => setIsApiKeyModalOpen(true)}
             />
           )}
 
@@ -464,6 +487,15 @@ export default function App() {
           <span>AI feedback is practice guidance, not a hiring decision.</span>
         </div>
       </footer>
+
+      <ApiKeyModal
+        isOpen={isApiKeyModalOpen}
+        onClose={() => setIsApiKeyModalOpen(false)}
+        onSaved={() => {
+          setHasCustomApiKey(Boolean(getStoredGeminiKey()));
+          setEvalError(null);
+        }}
+      />
     </div>
   );
 }

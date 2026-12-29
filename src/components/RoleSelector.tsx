@@ -2,11 +2,13 @@ import { FormEvent, useState } from 'react';
 import { CRITERION_ORDER, CriterionKey, RoleConfig } from '../types';
 import { PRESET_ROLES } from '../data/roles';
 import { CRITERION_STYLES } from '../constants/criteria';
+import { getApiHeaders, isApiKeyConfigError } from '../utils/apiKey';
 import {
   AlertCircle,
   ArrowRight,
   BarChart3,
   Code2,
+  KeyRound,
   Layers,
   RefreshCw,
   Wand2,
@@ -15,6 +17,7 @@ import {
 interface RoleSelectorProps {
   onSelectRole: (role: RoleConfig) => void;
   onQuickDemo?: () => void;
+  onOpenApiKeyModal?: () => void;
 }
 
 const ROLE_VISUALS: Record<
@@ -85,7 +88,7 @@ const PREVIEW_SAMPLES: Record<
 
 const QUICK_CUSTOM_ROLES = ['UX Designer', 'Machine Learning Engineer', 'Cloud Solutions Architect'];
 
-export function RoleSelector({ onSelectRole, onQuickDemo }: RoleSelectorProps) {
+export function RoleSelector({ onSelectRole, onQuickDemo, onOpenApiKeyModal }: RoleSelectorProps) {
   const [customRole, setCustomRole] = useState('');
   const [isLoadingCustom, setIsLoadingCustom] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -106,7 +109,7 @@ export function RoleSelector({ onSelectRole, onQuickDemo }: RoleSelectorProps) {
     try {
       const res = await fetch('/api/custom-role', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getApiHeaders(),
         body: JSON.stringify({ customRole: trimmed }),
       });
 
@@ -518,13 +521,25 @@ export function RoleSelector({ onSelectRole, onQuickDemo }: RoleSelectorProps) {
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
                   <span>{error}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleCustomSubmit()}
-                  className="self-start rounded-full border border-rose-400/50 bg-rose-900/50 px-3.5 py-1 text-xs font-bold text-white hover:bg-rose-900 whitespace-nowrap shrink-0"
-                >
-                  Retry
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {onOpenApiKeyModal && isApiKeyConfigError(error) && (
+                    <button
+                      type="button"
+                      onClick={onOpenApiKeyModal}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#DDEB6B] px-3.5 py-1 text-xs font-extrabold text-[#14163F] hover:bg-[#67E8F9] whitespace-nowrap shrink-0"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Set API Key</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleCustomSubmit()}
+                    className="rounded-full border border-rose-400/50 bg-rose-900/50 px-3.5 py-1 text-xs font-bold text-white hover:bg-rose-900 whitespace-nowrap shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
               </div>
             )}
           </div>

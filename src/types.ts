@@ -34,6 +34,7 @@ export interface RoleConfig {
   title: string;
   subtitle: string;
   isCustom?: boolean;
+  source?: 'gemini' | 'built-in';
   rubric: RubricCriterion[];
   questions: QuestionItem[];
 }
@@ -59,6 +60,7 @@ export interface EvaluationResult {
   top_3_fixes: string[];
   improved_example: string;
   improvement_note?: string;
+  source?: 'gemini' | 'built-in';
 }
 
 export interface QuestionAttempt {

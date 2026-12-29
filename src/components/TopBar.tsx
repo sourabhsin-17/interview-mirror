@@ -1,12 +1,14 @@
 import { AppStep, RoleConfig } from '../types';
-import { RotateCcw } from 'lucide-react';
+import { KeyRound, RotateCcw } from 'lucide-react';
 
 interface TopBarProps {
   currentStep: AppStep;
   selectedRole: RoleConfig | null;
   hasAnsweredAny: boolean;
+  hasCustomApiKey: boolean;
   onNavigateStep: (step: AppStep) => void;
   onResetSession: () => void;
+  onOpenApiKeyModal: () => void;
 }
 
 const STEPS: Array<{ id: string; label: string; target: AppStep }> = [
@@ -35,8 +37,10 @@ export function TopBar({
   currentStep,
   selectedRole,
   hasAnsweredAny,
+  hasCustomApiKey,
   onNavigateStep,
   onResetSession,
+  onOpenApiKeyModal,
 }: TopBarProps) {
   const activeIndex = getActiveIndex(currentStep);
 
@@ -100,7 +104,21 @@ export function TopBar({
           })}
         </nav>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenApiKeyModal}
+            title={hasCustomApiKey ? 'Gemini API key configured in browser' : 'Set Gemini API key'}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#67E8F9] ${
+              hasCustomApiKey
+                ? 'border-[#3DDBA6]/50 bg-[#3DDBA6]/10 text-[#3DDBA6] hover:bg-[#3DDBA6]/20'
+                : 'border-white/20 bg-white/5 text-slate-300 hover:border-[#67E8F9] hover:text-white'
+            }`}
+          >
+            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">{hasCustomApiKey ? 'Key Set' : 'API Key'}</span>
+          </button>
+
           {selectedRole ? (
             <button
               type="button"

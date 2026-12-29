@@ -7,6 +7,7 @@ import {
   RoleConfig,
 } from '../types';
 import { CRITERION_STYLES } from '../constants/criteria';
+import { isApiKeyConfigError } from '../utils/apiKey';
 import {
   AlertCircle,
   BookOpen,
@@ -15,6 +16,7 @@ import {
   ChevronUp,
   Clock,
   Eraser,
+  KeyRound,
   ListPlus,
   Mic,
   MicOff,
@@ -65,6 +67,7 @@ interface PracticeViewProps {
   onChangeDraft: (val: string) => void;
   onSubmit: () => void;
   onRetry: () => void;
+  onOpenApiKeyModal?: () => void;
   onSelectQuestion: (idx: number) => void;
   onCancelRevision?: () => void;
 }
@@ -81,6 +84,7 @@ export function PracticeView({
   onChangeDraft,
   onSubmit,
   onRetry,
+  onOpenApiKeyModal,
   onSelectQuestion,
   onCancelRevision,
 }: PracticeViewProps) {
@@ -566,13 +570,25 @@ export function PracticeView({
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
                   <span>{error}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={onRetry}
-                  className="self-start rounded-full border-2 border-rose-700 bg-white px-4 py-1 text-xs font-bold text-rose-800 hover:bg-rose-100 whitespace-nowrap shrink-0"
-                >
-                  Retry Evaluation
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {onOpenApiKeyModal && isApiKeyConfigError(error) && (
+                    <button
+                      type="button"
+                      onClick={onOpenApiKeyModal}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#14163F] px-4 py-1 text-xs font-extrabold text-[#DDEB6B] hover:bg-[#1D9E75] hover:text-white whitespace-nowrap shrink-0"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Set API Key</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onRetry}
+                    className="rounded-full border-2 border-rose-700 bg-white px-4 py-1 text-xs font-bold text-rose-800 hover:bg-rose-100 whitespace-nowrap shrink-0"
+                  >
+                    Retry Evaluation
+                  </button>
+                </div>
               </div>
             )}
 

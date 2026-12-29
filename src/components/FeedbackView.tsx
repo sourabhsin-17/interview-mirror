@@ -34,6 +34,7 @@ interface FeedbackViewProps {
   onViewCompare?: () => void;
   onNextQuestion: () => void;
   onViewSummary: () => void;
+  onOpenApiKeyModal?: () => void;
 }
 
 export function FeedbackView({
@@ -49,6 +50,7 @@ export function FeedbackView({
   onViewCompare,
   onNextQuestion,
   onViewSummary,
+  onOpenApiKeyModal,
 }: FeedbackViewProps) {
   const [criterionFilter, setCriterionFilter] = useState<'ALL' | CriterionKey>('ALL');
   const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | null>(
@@ -225,9 +227,32 @@ export function FeedbackView({
         <div className="space-y-6 lg:col-span-7">
           {/* Overall Summary */}
           <section className="rounded-2xl border border-white/15 bg-[#121126]/95 p-6">
-            <h2 className="font-display text-base font-extrabold text-white">
-              Overall Evaluation
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-base font-extrabold text-white">
+                Overall Evaluation
+              </h2>
+              {evaluation.source === 'built-in' && (
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full border border-[#67E8F9]/35 bg-[#67E8F9]/10 px-2.5 py-0.5 font-mono-tabular text-[11px] font-bold text-[#67E8F9]">
+                    Built-in Rubric Engine
+                  </span>
+                  {onOpenApiKeyModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenApiKeyModal}
+                      className="rounded-full border border-[#DDEB6B]/40 bg-[#DDEB6B]/10 px-2.5 py-0.5 font-mono-tabular text-[11px] font-bold text-[#DDEB6B] hover:bg-[#DDEB6B]/20"
+                    >
+                      Upgrade to Gemini AI
+                    </button>
+                  )}
+                </div>
+              )}
+              {evaluation.source === 'gemini' && (
+                <span className="rounded-full border border-[#3DDBA6]/40 bg-[#3DDBA6]/10 px-2.5 py-0.5 font-mono-tabular text-[11px] font-bold text-[#3DDBA6]">
+                  Gemini AI
+                </span>
+              )}
+            </div>
             <p className="mt-2 text-[15px] leading-relaxed text-slate-200">
               {evaluation.overall_summary}
             </p>

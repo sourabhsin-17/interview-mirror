@@ -14,16 +14,23 @@ const app = express();
 app.use(express.json({ limit: '1mb' }));
 
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ status: 'ok' });
+  res.json({
+    status: 'ok',
+    hasServerKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
+  });
 });
 
 app.post('/api/evaluate', async (req: Request, res: Response) => {
-  const result = await evaluateAnswer(req.body);
+  const headerKey = req.header('x-gemini-api-key');
+  const apiKeyOverride = headerKey?.trim() || undefined;
+  const result = await evaluateAnswer(req.body, apiKeyOverride);
   res.status(result.status).json(result.body);
 });
 
 app.post('/api/custom-role', async (req: Request, res: Response) => {
-  const result = await createCustomRole(req.body?.customRole);
+  const headerKey = req.header('x-gemini-api-key');
+  const apiKeyOverride = headerKey?.trim() || undefined;
+  const result = await createCustomRole(req.body?.customRole, apiKeyOverride);
   res.status(result.status).json(result.body);
 });
 

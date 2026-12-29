@@ -48,12 +48,473 @@ function getModelCandidates(): string[] {
   return Array.from(new Set(models));
 }
 
-function getGenAIClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+function resolveApiKey(apiKeyOverride?: string): string {
+  return (apiKeyOverride?.trim() || process.env.GEMINI_API_KEY?.trim() || '');
+}
+
+function getGenAIClient(apiKeyOverride?: string): GoogleGenAI {
+  const apiKey = resolveApiKey(apiKeyOverride);
   if (!apiKey) {
     throw new Error('MISSING_API_KEY');
   }
   return new GoogleGenAI({ apiKey });
+}
+
+function clampScore(n: number): number {
+  return Math.min(5, Math.max(1, Math.round(n)));
+}
+
+function splitSentences(text: string): string[] {
+  return text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+function countPatternMatches(text: string, patterns: RegExp[]): number {
+  return patterns.reduce((total, re) => total + (re.test(text) ? 1 : 0), 0);
+}
+
+function extractFirstMatchingClause(answer: string, patterns: RegExp[]): string | null {
+  for (const re of patterns) {
+    const match = answer.match(re);
+    if (match && match[0]) {
+      const idx = answer.indexOf(match[0]);
+      if (idx !== -1) {
+        const start = Math.max(0, answer.lastIndexOf(' ', Math.max(0, idx - 18)) + 1);
+        const endSpace = answer.indexOf(' ', idx + match[0].length + 28);
+        const rawSlice = answer
+          .slice(start, endSpace === -1 ? Math.min(answer.length, idx + match[0].length + 32) : endSpace)
+          .replace(/^[,.;:\s]+|[,.;:\s]+$/g, '');
+        const exact = recoverExactSubstring(answer, rawSlice);
+        if (exact && exact.length >= 6) return exact;
+      }
+    }
+  }
+  return null;
+}
+
+const STOP_WORDS = new Set([
+  'about', 'after', 'again', 'always', 'answer', 'because', 'before', 'being', 'between',
+  'could', 'describe', 'during', 'explain', 'first', 'found', 'great', 'would', 'should',
+  'their', 'there', 'these', 'thing', 'things', 'think', 'those', 'through', 'times',
+  'using', 'where', 'which', 'while', 'worked', 'working', 'yours', 'yourself', 'tell',
+  'time', 'when', 'what', 'with', 'your', 'from', 'that', 'this', 'have', 'were', 'they',
+]);
+
+function extractKeywords(prompt: string): string[] {
+  return Array.from(
+    new Set(
+      prompt
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 4 && !STOP_WORDS.has(w))
+    )
+  );
+}
+
+function evaluateAnswerLocally(params: {
+  roleTitle: string;
+  questionPrompt: string;
+  questionCategory: string;
+  answer: string;
+  previousAnswer?: string;
+  previousScores?: Array<{ criterion: string; score: number }>;
+}): ApiResult {
+  const { roleTitle, questionPrompt, questionCategory, answer, previousAnswer, previousScores } = params;
+  const lower = answer.toLowerCase();
+  const words = answer.split(/\s+/).filter(Boolean);
+  const wordCount = words.length;
+  const sentences = splitSentences(answer);
+  const sentenceCount = sentences.length;
+
+  const isVeryShort = wordCount < 15;
+
+  // Relevance signals: keyword overlap with prompt + synonyms + direct ownership phrasing
+  const promptKeywords = extractKeywords(questionPrompt);
+  const expandAliases = (kw: string): string[] => {
+    if (kw === 'pull') return ['pull', 'pr'];
+    if (kw === 'request') return ['request', 'pr'];
+    if (kw === 'feedback') return ['feedback', 'review', 'flagged', 'comment'];
+    if (kw === 'database') return ['database', 'db', 'sql', 'query'];
+    if (kw === 'performance') return ['performance', 'perf', 'latency', 'speed'];
+    return [kw];
+  };
+  const matchedKeywords = promptKeywords.filter((kw) =>
+    expandAliases(kw).some((alias) => new RegExp(`\\b${alias}\\b`, 'i').test(lower))
+  );
+  const keywordRatio = promptKeywords.length > 0 ? matchedKeywords.length / promptKeywords.length : 0.5;
+  const hasOwnership = /\b(i|i'd|i've|my|me)\b/i.test(answer);
+
+  let relevanceScore = 2;
+  if (!isVeryShort) {
+    if (keywordRatio >= 0.3 || matchedKeywords.length >= 2) relevanceScore += 1;
+    if (wordCount >= 45 && hasOwnership && (keywordRatio >= 0.4 || matchedKeywords.length >= 2)) relevanceScore += 1;
+    if (wordCount >= 65 && (keywordRatio >= 0.5 || matchedKeywords.length >= 3)) relevanceScore += 1;
+  } else {
+    relevanceScore = wordCount < 6 ? 1 : 2;
+  }
+  relevanceScore = clampScore(relevanceScore);
+
+  // Clarity & Structure signals
+  const structureSignals = countPatternMatches(lower, [
+    /\b(situation|context|background)\b/,
+    /\b(task|goal|objective|constraint|problem)\b/,
+    /\b(action|approach|first|then|next|after|finally|specifically)\b/,
+    /\b(result|outcome|impact|verified|verification|takeaway)\b/,
+    /\b(option|alternative|trade-off|tradeoff|however|therefore)\b/,
+  ]);
+  const hasLineBreaks = answer.includes('\n');
+  let clarityScore = 1;
+  if (!isVeryShort) {
+    clarityScore = 2;
+    if (sentenceCount >= 3) clarityScore += 1;
+    if (structureSignals >= 2 || hasLineBreaks) clarityScore += 1;
+    if (structureSignals >= 3 && wordCount >= 55 && wordCount <= 220) clarityScore += 1;
+  }
+  clarityScore = clampScore(clarityScore);
+
+  // Reasoning signals
+  const reasoningSignals = countPatternMatches(lower, [
+    /\b(instead of|rather than|alternative|considered|compared|versus|vs\.?)\b/,
+    /\b(trade-off|tradeoff|risk|edge case|constraint|bottleneck|cost|latency|scale|maintainab|regress)\b/,
+    /\b(verified|validated|tested|reproduced|isolated|measured|monitored|verify)\b/,
+    /\b(so that|in order to|due to|which meant)\b/,
+    /\b(prioritized|scoped|decomposed|split|decided to)\b/,
+  ]);
+  let reasoningScore = 1;
+  if (!isVeryShort) {
+    reasoningScore = 2;
+    if (reasoningSignals >= 1) reasoningScore += 1;
+    if (reasoningSignals >= 2 && wordCount >= 50) reasoningScore += 1;
+    if (reasoningSignals >= 3 && wordCount >= 65) reasoningScore += 1;
+  }
+  reasoningScore = clampScore(reasoningScore);
+
+  // Specific Examples & Metrics signals
+  const hasNumbersOrMetrics = /\b\d+(\.\d+)?(%|x|ms|s|sec|min|hr|hrs|days?|weeks?|kb|mb|gb|\+|k)?\b/i.test(answer);
+  const hasTechnicalArtifacts = countPatternMatches(lower, [
+    /\b(sql|python|react|node|api|test|tests|jest|pytest|git|query|index|cache|dashboard|schema|log|logs|curl|metric|metrics|a\/b|ci|cd|deploy|endpoint|database|pipeline|cohort|funnel|sprint|roadmap|helper|function|module|unit)\b/,
+    /\b(before|after|reduced|improved|increased|cut|eliminated|saved|dropped|grew|shipped|zero|merged)\b/,
+    /\b(pull request|pr|code review|null|empty|edge)\b/,
+  ]);
+  let examplesScore = 1;
+  if (!isVeryShort) {
+    examplesScore = 2;
+    if (hasTechnicalArtifacts >= 1 && !/\b(a few|some|worked fine|messy)\b/i.test(lower)) examplesScore += 1;
+    if (hasNumbersOrMetrics) examplesScore += 1;
+    if (hasNumbersOrMetrics && hasTechnicalArtifacts >= 2 && wordCount >= 60) examplesScore += 1;
+  }
+  examplesScore = clampScore(examplesScore);
+
+  const scores = [
+    {
+      criterion: 'Relevance' as CriterionKey,
+      score: relevanceScore,
+      justification: isVeryShort
+        ? 'The response is too brief to fully answer the prompt; add context, your role, and the final outcome.'
+        : relevanceScore >= 4
+          ? `Addresses the ${questionCategory.toLowerCase()} prompt directly with clear first-person ownership.`
+          : 'Touches on the topic, but tighten the opening sentence so it answers the exact prompt immediately.',
+    },
+    {
+      criterion: 'Clarity & Structure' as CriterionKey,
+      score: clarityScore,
+      justification:
+        clarityScore >= 4
+          ? 'Uses clear sequencing and digestible sentences that make the progression easy to follow.'
+          : 'Add explicit signposts (Context → Decision/Action → Verification → Result) to make the flow sharper.',
+    },
+    {
+      criterion: 'Reasoning' as CriterionKey,
+      score: reasoningScore,
+      justification:
+        reasoningScore >= 4
+          ? 'Explains the rationale behind choices using cause-and-effect or trade-off language.'
+          : 'Make your decision-making explicit by explaining why you chose this approach over at least one alternative.',
+    },
+    {
+      criterion: 'Use of Specific Examples' as CriterionKey,
+      score: examplesScore,
+      justification:
+        examplesScore >= 4
+          ? 'Includes concrete details, artifacts, or measurable outcomes to back up claims.'
+          : 'Replace general wording with exact tools, actions you personally took, and a before/after metric.',
+    },
+  ];
+
+  // Collect exact verbatim evidence highlights from the user's actual text
+  const evidence: Array<{
+    id: string;
+    quote: string;
+    criterion: CriterionKey;
+    issue: string;
+    suggestion: string;
+  }> = [];
+  const usedRanges: Array<{ start: number; end: number }> = [];
+
+  const pushEvidence = (
+    quote: string | null,
+    criterion: CriterionKey,
+    issue: string,
+    suggestion: string
+  ) => {
+    if (!quote) return;
+    const exact = recoverExactSubstring(answer, quote);
+    if (!exact) return;
+    const start = answer.indexOf(exact);
+    if (start === -1) return;
+    const end = start + exact.length;
+    const overlaps = usedRanges.some((r) => !(end <= r.start || start >= r.end));
+    if (overlaps) return;
+    usedRanges.push({ start, end });
+    evidence.push({
+      id: `ev-${evidence.length + 1}`,
+      quote: exact,
+      criterion,
+      issue,
+      suggestion,
+    });
+  };
+
+  // Look for vague phrasing first
+  const vagueQuote = extractFirstMatchingClause(answer, [
+    /\b(worked fine|a few [a-z]+|some [a-z]+|messy and hard to read|really hard|a lot of|trying different things|stuff|things|eventually|kind of|sort of|felt bad)\b/i,
+  ]);
+  if (vagueQuote) {
+    pushEvidence(
+      vagueQuote,
+      'Use of Specific Examples',
+      'This phrase relies on vague wording rather than concrete artifacts or measurable detail.',
+      'Swap in exact names, numbers, or actions (e.g., which function/module changed, how many cases were tested, or the exact impact).'
+    );
+  }
+
+  // Highlight reasoning opportunity or strength
+  const reasoningQuote = extractFirstMatchingClause(answer, [
+    /\b(because|instead of|rather than|trade-off|tradeoff|agreed to|decided to|so we could)\b/i,
+  ]);
+  if (reasoningQuote) {
+    pushEvidence(
+      reasoningQuote,
+      'Reasoning',
+      reasoningScore >= 4
+        ? 'Strong reasoning anchor linking your decision to a goal or constraint.'
+        : 'Good hint of intent, though the underlying trade-off or alternative considered is not stated.',
+      'Add one sentence explaining what alternative you ruled out and why this option fit the constraint best.'
+    );
+  } else if (sentences.length >= 2) {
+    pushEvidence(
+      sentences[1].slice(0, 90),
+      'Reasoning',
+      'Describes what happened, but does not yet explain why this path was chosen.',
+      'State the constraint you weighed and how you verified the decision worked.'
+    );
+  }
+
+  // Highlight opening sentence for Relevance / Clarity
+  if (sentences.length >= 1) {
+    const opening = sentences[0].length > 95 ? sentences[0].slice(0, 95).replace(/\s+\S*$/, '') : sentences[0];
+    pushEvidence(
+      opening,
+      relevanceScore <= 3 ? 'Relevance' : 'Clarity & Structure',
+      relevanceScore <= 3
+        ? 'Your opening sets background context before delivering a direct headline answer.'
+        : 'Clear setup that can be made even punchier by previewing the outcome or core trade-off.',
+      'Lead with a 1-sentence thesis stating the exact problem and your final result, then walk through the steps.'
+    );
+  }
+
+  // Ensure outcome/final sentence highlight if available
+  if (sentences.length >= 3) {
+    const closing = sentences[sentences.length - 1];
+    const closingSlice = closing.length > 95 ? closing.slice(0, 95).replace(/\s+\S*$/, '') : closing;
+    pushEvidence(
+      closingSlice,
+      examplesScore <= 3 ? 'Use of Specific Examples' : 'Clarity & Structure',
+      hasNumbersOrMetrics
+        ? 'Good closing takeaway—verify that the metric ties directly back to your action.'
+        : 'Closes the story without a quantified result or concrete verification step.',
+      'End with a measurable outcome (e.g., latency drop, error rate, review turnaround time, or test count).'
+    );
+  }
+
+  const weakCriteria = [...scores].sort((a, b) => a.score - b.score);
+  const lowest = weakCriteria[0];
+
+  const overall_summary = isVeryShort
+    ? `This draft is ${wordCount} word${wordCount === 1 ? '' : 's'}, which is too brief to demonstrate depth for a ${roleTitle} interview. Expand it to 60–140 words using a clear Context → Action → Reasoning → Result structure. (Scored with InterviewMirror's built-in rubric engine — add a Gemini API key for full AI critique.)`
+    : `Your ${wordCount}-word response covers the ${questionCategory.toLowerCase()} scenario, scoring strongest on ${weakCriteria[weakCriteria.length - 1].criterion} (${weakCriteria[weakCriteria.length - 1].score}/5) and with the most room to grow on ${lowest.criterion} (${lowest.score}/5). Tightening structure and adding concrete specifics will raise clarity and persuasiveness. (Scored with the built-in rubric engine — add a Gemini API key for deeper AI feedback.)`;
+
+  const top_3_fixes: string[] = [];
+  if (!hasNumbersOrMetrics) {
+    top_3_fixes.push(
+      'Add at least one concrete metric or verification count (e.g., latency reduced by 30%, 3 edge-case tests added, merged 1 day ahead of deadline).'
+    );
+  }
+  if (reasoningScore <= 3) {
+    top_3_fixes.push(
+      'Include an explicit trade-off: name one alternative approach you considered and explain why you chose your final path.'
+    );
+  }
+  if (structureSignals < 2) {
+    top_3_fixes.push(
+      'Signpost your answer clearly using Context → Action (what I personally did) → Verification → Measurable Result.'
+    );
+  }
+  if (top_3_fixes.length < 3) {
+    top_3_fixes.push(
+      'Trim generic background setup and lead with a concise 1-sentence thesis answering the prompt directly.'
+    );
+  }
+  if (top_3_fixes.length < 3) {
+    top_3_fixes.push(
+      'Replace vague phrases ("worked fine", "a few changes") with exact tools, modules, or stakeholder actions you owned.'
+    );
+  }
+  if (top_3_fixes.length < 3) {
+    top_3_fixes.push(
+      'Close with one crisp takeaway describing what you verified or what you would repeat next time.'
+    );
+  }
+
+  const improved_example =
+    questionCategory === 'Technical'
+      ? `Context: In a recent ${roleTitle} project, I faced the constraint described in this prompt ("${questionPrompt.slice(0, 72)}${questionPrompt.length > 72 ? '...' : ''}").\nDecision & Trade-off: Rather than applying a quick patch that masked root causes, I compared two options and picked the cleaner, maintainable design because it minimized regression risk.\nAction & Verification: I isolated the failing path, implemented the targeted fix, and added automated checks covering normal and edge cases.\nResult: The change shipped cleanly with measurable reliability gains and clearer documentation for the team.`
+      : `Situation: During a tight team deadline relevant to ${roleTitle}, a disagreement or blocker put our delivery at risk.\nTask: My goal was to address the feedback objectively without delaying the release.\nAction: I listened first to pinpoint the exact gap, separated my personal effort from the team's maintainability standard, and refactored the highest-impact areas while keeping scope tightly bounded.\nResult: We merged on time with zero follow-up regressions and agreed on a lightweight checklist that reduced review friction on subsequent PRs.`;
+
+  let improvement_note: string | undefined;
+  if (previousAnswer && previousAnswer.trim().length > 0) {
+    const prevAvg =
+      Array.isArray(previousScores) && previousScores.length > 0
+        ? previousScores.reduce((s, item) => s + Number(item.score || 0), 0) / previousScores.length
+        : 0;
+    const newAvg = scores.reduce((s, item) => s + item.score, 0) / scores.length;
+    const diff = Number((newAvg - prevAvg).toFixed(1));
+    const prevWords = previousAnswer.trim().split(/\s+/).length;
+    const wordDiff = wordCount - prevWords;
+    if (diff > 0) {
+      improvement_note = `Your revised answer improved the average score by +${diff.toFixed(1)} (${wordDiff >= 0 ? `+${wordDiff}` : wordDiff} words) by adding stronger structure, reasoning, or specific detail.`;
+    } else if (diff < 0) {
+      improvement_note = `Your revised draft scored ${diff.toFixed(1)} vs. the prior attempt. Double-check that you preserved your strongest specifics, metrics, and reasoning.`;
+    } else {
+      improvement_note = `Scores held steady (${newAvg.toFixed(1)}/5). To break higher, add an explicit trade-off and a quantified before/after result.`;
+    }
+  }
+
+  return {
+    status: 200,
+    body: {
+      scores,
+      evidence,
+      overall_summary,
+      top_3_fixes: top_3_fixes.slice(0, 3),
+      improved_example,
+      improvement_note,
+      source: 'built-in',
+    },
+  };
+}
+
+function createCustomRoleLocally(customRole: string): ApiResult {
+  const roleLabel = customRole.trim();
+  return {
+    status: 200,
+    body: {
+      id: `custom-${Date.now()}`,
+      title: roleLabel,
+      subtitle: `Tailored starter rubric and 5 practice prompts for ${roleLabel} (add a Gemini API key for AI-generated custom sets).`,
+      isCustom: true,
+      source: 'built-in',
+      rubric: [
+        {
+          key: 'Relevance',
+          label: 'Relevance',
+          summary: `Directly answers the ${roleLabel} prompt without drifting off-topic.`,
+          level1: 'Discusses unrelated work or misses the core requirement of the prompt.',
+          level3: 'Addresses the prompt generally, though some backstory pulls focus away.',
+          level5: 'Stays tightly focused on the exact scenario, constraint, or decision asked.',
+        },
+        {
+          key: 'Clarity & Structure',
+          label: 'Clarity & Structure',
+          summary: 'Organizes thoughts with clear signposting and concise pacing.',
+          level1: 'Jumps around chronologically with no clear beginning, action, or outcome.',
+          level3: 'Understandable sequence, though key takeaways are buried in long sentences.',
+          level5: 'Crisp Context → Decision/Action → Verification → Result structure throughout.',
+        },
+        {
+          key: 'Reasoning',
+          label: 'Reasoning',
+          summary: `Explains the "why" behind ${roleLabel} decisions and trade-offs.`,
+          level1: 'States what happened without explaining why a choice was made.',
+          level3: 'Mentions rationale briefly, without weighing alternatives or risks.',
+          level5: 'Articulates constraints, rejected alternatives, trade-offs, and verification.',
+        },
+        {
+          key: 'Use of Specific Examples',
+          label: 'Use of Specific Examples',
+          summary: 'Backs up claims with concrete actions, tools, and measurable outcomes.',
+          level1: 'Relies on vague generalities ("worked hard", "improved things").',
+          level3: 'Includes a real scenario, though personal ownership or metrics are missing.',
+          level5: 'Names exact artifacts, personal actions, and before/after impact metrics.',
+        },
+      ],
+      questions: [
+        {
+          id: 'custom-1',
+          category: 'Behavioral',
+          prompt: `Tell me about a time you received critical feedback on your work as a ${roleLabel}. How did you respond?`,
+          focusHint: 'Show objectivity, specific changes made, and what improved afterward.',
+          demoWeakAnswer:
+            'During a recent project a teammate said my work was messy and hard to follow. At first I felt frustrated because I spent a lot of time on it. Eventually we talked and I made a few updates so we could finish before the deadline.',
+          demoStrongAnswer:
+            'Situation: On a tight sprint, a peer flagged that my deliverable lacked clear assumptions. Task: I needed to align with team standards without delaying launch. Action: I asked for the top two confusing sections, restructured them with explicit criteria, and added a brief checklist. Result: We shipped on time and cut review back-and-forth by roughly half on the next two tasks.',
+        },
+        {
+          id: 'custom-2',
+          category: 'Technical',
+          prompt: `Describe a complex problem or ambiguous requirement you tackled in ${roleLabel}. How did you break it down?`,
+          focusHint: 'Walk through constraints, options considered, trade-offs, and verification.',
+          demoWeakAnswer:
+            'We had a really tricky requirement and everyone was confused at first. I tried a couple of ideas until something finally worked and the team was happy with it.',
+          demoStrongAnswer:
+            'Context: A stakeholder requested a broad improvement with no success metric. Approach: I broke it into three testable hypotheses, compared a quick short-term fix against a scalable redesign, and chose the incremental option to reduce risk. Verification: I measured baseline performance first, shipped behind a check, and validated a 25% improvement with zero regressions.',
+        },
+        {
+          id: 'custom-3',
+          category: 'Behavioral',
+          prompt: `Describe a time you had to prioritize competing tasks under a tight deadline in ${roleLabel}.`,
+          focusHint: 'Explain your prioritization criteria, communication, and delivered outcome.',
+          demoWeakAnswer:
+            'I had two important projects due the same week. I worked late hours and tried to do a bit of both until they were done.',
+          demoStrongAnswer:
+            'Situation: Two high-visibility deliverables converged in the same week. Task: Protect the highest-impact outcome without blindsiding stakeholders. Action: I ranked both by user impact and dependencies, proposed moving a non-critical scope item by 48 hours, and shared a clear milestone update. Result: Both core milestones landed on schedule with full stakeholder alignment.',
+        },
+        {
+          id: 'custom-4',
+          category: 'Technical',
+          prompt: `How do you evaluate quality and verify that your output is ready to ship as a ${roleLabel}?`,
+          focusHint: 'Name concrete checks, edge cases, metrics, and review habits.',
+          demoWeakAnswer:
+            'I usually look over my work carefully and make sure it looks right before sending it to the team.',
+          demoStrongAnswer:
+            'I use a three-step verification loop: first, define concrete acceptance criteria tied to the goal; second, check edge cases and failure modes against real data or automated checks; third, run a concise peer review focusing on assumptions and maintainability. This catches defects early and reduces rework after launch.',
+        },
+        {
+          id: 'custom-5',
+          category: 'Behavioral',
+          prompt: `Tell me about a time you disagreed with a teammate's approach. How did you resolve it?`,
+          focusHint: 'Highlight evidence-based discussion, respect, and the agreed outcome.',
+          demoWeakAnswer:
+            'We disagreed on how to do a task. I explained my idea and we eventually compromised so we could move on.',
+          demoStrongAnswer:
+            'Situation: A teammate and I favored different approaches before a key review. Action: Instead of debating opinions, I wrote a one-page comparison of cost, risk, and speed for both options and suggested a small pilot to validate our biggest assumption. Result: We converged in 30 minutes on the lower-risk option and hit our milestone without friction.',
+        },
+      ],
+    },
+  };
 }
 
 function recoverExactSubstring(answer: string, rawQuote: string): string | null {
@@ -167,7 +628,7 @@ export function mapApiError(err: unknown): { status: number; message: string } {
   };
 }
 
-export async function evaluateAnswer(rawBody: unknown): Promise<ApiResult> {
+export async function evaluateAnswer(rawBody: unknown, apiKeyOverride?: string): Promise<ApiResult> {
   try {
     const body = (rawBody ?? {}) as Partial<EvaluateBody>;
     const roleTitle = typeof body.roleTitle === 'string' ? body.roleTitle.trim() : '';
@@ -234,7 +695,18 @@ Candidate's Answer:
 ${answer}
 """${revisionContext}`;
 
-    const ai = getGenAIClient();
+    if (!resolveApiKey(apiKeyOverride)) {
+      return evaluateAnswerLocally({
+        roleTitle,
+        questionPrompt,
+        questionCategory,
+        answer,
+        previousAnswer: typeof body.previousAnswer === 'string' ? body.previousAnswer : undefined,
+        previousScores: Array.isArray(body.previousScores) ? body.previousScores : undefined,
+      });
+    }
+
+    const ai = getGenAIClient(apiKeyOverride);
     const response = await generateWithRetryAndFallback(ai, {
       contents: prompt,
       systemInstruction,
@@ -425,6 +897,7 @@ ${answer}
         top_3_fixes,
         improved_example,
         improvement_note,
+        source: 'gemini',
       },
     };
   } catch (err) {
@@ -433,7 +906,7 @@ ${answer}
   }
 }
 
-export async function createCustomRole(customRoleRaw: unknown): Promise<ApiResult> {
+export async function createCustomRole(customRoleRaw: unknown, apiKeyOverride?: string): Promise<ApiResult> {
   try {
     const customRole = typeof customRoleRaw === 'string' ? customRoleRaw.trim() : '';
     if (!customRole || customRole.length < 2 || customRole.length > 80) {
@@ -449,7 +922,11 @@ export async function createCustomRole(customRoleRaw: unknown): Promise<ApiResul
       return { status: 200, body: cached };
     }
 
-    const ai = getGenAIClient();
+    if (!resolveApiKey(apiKeyOverride)) {
+      return createCustomRoleLocally(customRole);
+    }
+
+    const ai = getGenAIClient(apiKeyOverride);
     const response = await generateWithRetryAndFallback(ai, {
       contents: `Create a tailored interview practice rubric and 5 mixed Behavioral and Technical practice questions for the target role: "${customRole}".
 Use ONLY these exact 4 criterion names in the rubric: "Relevance", "Clarity & Structure", "Reasoning", "Use of Specific Examples".
@@ -559,6 +1036,7 @@ For the 5 questions (mix of Behavioral and Technical), include a short focusHint
           ? parsed.subtitle.trim()
           : `Tailored rubric and practice questions for ${customRole}`,
       isCustom: true,
+      source: 'gemini',
       rubric: CRITERION_ORDER.map((k) => ({
         ...rubricMap.get(k)!,
         label: k,
